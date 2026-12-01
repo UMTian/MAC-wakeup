@@ -1,0 +1,33 @@
+{
+  "name": "keepawake",
+  "version": "1.0.0",
+  "description": "Keep your computer awake",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win",
+    "build:mac": "electron-builder --mac"
+  },
+  "devDependencies": {
+    "electron": "^40.10.6",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.keepawake.desktop",
+    "productName": "KeepAwake",
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.utilities"
+    }
+  }
+}
