@@ -3,7 +3,8 @@ const {
   app,
   BrowserWindow,
   ipcMain,
-  powerSaveBlocker
+  powerSaveBlocker,
+  systemPreferences
 } = require('electron');
 
 const path = require('path');
@@ -340,6 +341,9 @@ ipcMain.handle('activity:start', (event, { activities = [], applications = [], t
 
   activityRunning = true;
   if (isWin) ensurePowerShell();
+  if (isMac && !systemPreferences.isTrustedAccessibilityClient(false)) {
+    systemPreferences.isTrustedAccessibilityClient(true);
+  }
 
   if (activities.includes('cursor')) {
     const scheduleCursor = () => {
