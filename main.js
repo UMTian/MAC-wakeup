@@ -179,6 +179,7 @@ app.on('window-all-closed', () => {
 
 let psProcess = null;
 let activityTimers = [];
+let activeChildProcs = new Set();
 let activityRunning = false;
 
 function ensurePowerShell() {
@@ -214,8 +215,14 @@ $wshell = New-Object -ComObject WScript.Shell
   return psProcess;
 }
 
-function runMacScript(script) {
-  execFile('osascript', ['-e', script], () => {});
+function runMacScript(script, lang = 'AppleScript') {
+  if (!activityRunning) return;
+  const args = lang === 'JavaScript' ? ['-l', 'JavaScript', '-e', script] : ['-e', script];
+  const child = execFile('osascript', args, () => {
+    activeChildProcs.delete(child);
+  });
+  activeChildProcs.add(child);
+  child.on('error', () => activeChildProcs.delete(child));
 }
 
 function runPsCommand(cmd) {
@@ -322,9 +329,13 @@ class LibraryManagementSystem:
 };
 
 function stopActivityEngine() {
+  activityRunning = false;
   activityTimers.forEach(clearTimeout);
   activityTimers = [];
-  activityRunning = false;
+  activeChildProcs.forEach((child) => {
+    try { child.kill('SIGKILL'); } catch (_) {}
+  });
+  activeChildProcs.clear();
   if (psProcess && !psProcess.killed) {
     psProcess.kill();
     psProcess = null;
@@ -346,14 +357,20 @@ ipcMain.handle('activity:start', (event, { activities = [], applications = [], t
   }
 
   if (activities.includes('cursor')) {
+    let macX = 400;
+    let macY = 400;
     const scheduleCursor = () => {
       if (!activityRunning) return;
+      const dx = randomInt(-180, 180);
+      const dy = randomInt(-180, 180);
       if (isWin) {
-        const dx = randomInt(-180, 180);
-        const dy = randomInt(-180, 180);
         runPsCommand(`$p = New-Object POINT; [WinInput]::GetCursorPos([ref]$p) | Out-Null; [WinInput]::SetCursorPos($p.X + (${dx}), $p.Y + (${dy})) | Out-Null`);
+      } else if (isMac) {
+        macX = Math.max(80, Math.min(1200, macX + dx));
+        macY = Math.max(80, Math.min(750, macY + dy));
+        runMacScript(`ObjC.import('CoreGraphics'); $.CGWarpMouseCursorPosition($.CGPointMake(${macX}, ${macY}));`, 'JavaScript');
       }
-      const timer = setTimeout(scheduleCursor, randomInt(900, 2200));
+      const timer = setTimeout(scheduleCursor, randomInt(1000, 2400));
       activityTimers.push(timer);
     };
     scheduleCursor();
@@ -454,7 +471,9 @@ ipcMain.handle('activity:start', (event, { activities = [], applications = [], t
         }
       }
 
-      const nextDelay = Math.random() < 0.1 ? randomInt(600, 1100) : randomInt(120, 320);
+      const nextDelay = isMac
+        ? (Math.random() < 0.1 ? randomInt(900, 1400) : randomInt(500, 850))
+        : (Math.random() < 0.1 ? randomInt(600, 1100) : randomInt(120, 320));
       const timer = setTimeout(scheduleType, nextDelay);
       activityTimers.push(timer);
     };
