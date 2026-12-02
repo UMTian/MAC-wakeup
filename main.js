@@ -8,7 +8,9 @@ const {
 
 const path = require('path');
 const fs = require('fs');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
+const isWin = process.platform === 'win32';
+const isMac = process.platform === 'darwin';
 
 let mainWindow = null;
 let blockerId = null;
@@ -206,8 +208,13 @@ public class WinInput {
 $wshell = New-Object -ComObject WScript.Shell
 `;
   psProcess.stdin.write(initScript + '\n');
+  psProcess.on('error', () => { psProcess = null; });
   psProcess.on('exit', () => { psProcess = null; });
   return psProcess;
+}
+
+function runMacScript(script) {
+  execFile('osascript', ['-e', script], () => {});
 }
 
 function runPsCommand(cmd) {
@@ -332,14 +339,16 @@ ipcMain.handle('activity:start', (event, { activities = [], applications = [], t
   if (!activities.length) return { running: false };
 
   activityRunning = true;
-  ensurePowerShell();
+  if (isWin) ensurePowerShell();
 
   if (activities.includes('cursor')) {
     const scheduleCursor = () => {
       if (!activityRunning) return;
-      const dx = randomInt(-180, 180);
-      const dy = randomInt(-180, 180);
-      runPsCommand(`$p = New-Object POINT; [WinInput]::GetCursorPos([ref]$p) | Out-Null; [WinInput]::SetCursorPos($p.X + (${dx}), $p.Y + (${dy})) | Out-Null`);
+      if (isWin) {
+        const dx = randomInt(-180, 180);
+        const dy = randomInt(-180, 180);
+        runPsCommand(`$p = New-Object POINT; [WinInput]::GetCursorPos([ref]$p) | Out-Null; [WinInput]::SetCursorPos($p.X + (${dx}), $p.Y + (${dy})) | Out-Null`);
+      }
       const timer = setTimeout(scheduleCursor, randomInt(900, 2200));
       activityTimers.push(timer);
     };
@@ -351,9 +360,14 @@ ipcMain.handle('activity:start', (event, { activities = [], applications = [], t
       if (!activityRunning) return;
       const dir = Math.random() < 0.5 ? 1 : -1;
       const steps = randomInt(1, 4);
-      const delta = dir * 120;
-      for (let i = 0; i < steps; i++) {
-        runPsCommand(`[WinInput]::mouse_event(0x0800, 0, 0, ${delta}, [UIntPtr]::Zero)`);
+      if (isWin) {
+        const delta = dir * 120;
+        for (let i = 0; i < steps; i++) {
+          runPsCommand(`[WinInput]::mouse_event(0x0800, 0, 0, ${delta}, [UIntPtr]::Zero)`);
+        }
+      } else if (isMac) {
+        const keyCode = dir > 0 ? 126 : 125; // Up / Down arrow key
+        runMacScript(`tell application "System Events" to repeat ${steps} times\nkey code ${keyCode}\nend repeat`);
       }
       const timer = setTimeout(scheduleScroll, randomInt(1500, 3500));
       activityTimers.push(timer);
@@ -374,7 +388,14 @@ ipcMain.handle('activity:start', (event, { activities = [], applications = [], t
       const filePath = path.join(sessionDir, `session-${stamp}${cfg.ext}`);
       fs.writeFileSync(filePath, '', 'utf8');
       const safePath = filePath.replace(/'/g, "''");
-      runPsCommand(`if (Get-Command '${cfg.exe}' -ErrorAction SilentlyContinue) { Start-Process '${cfg.exe}' -ArgumentList '"${safePath}"' -WindowStyle Maximized -ErrorAction SilentlyContinue } else { Start-Process '"${safePath}"' -WindowStyle Maximized -ErrorAction SilentlyContinue }`);
+      if (isWin) {
+        runPsCommand(`if (Get-Command '${cfg.exe}' -ErrorAction SilentlyContinue) { Start-Process '${cfg.exe}' -ArgumentList '"${safePath}"' -WindowStyle Maximized -ErrorAction SilentlyContinue } else { Start-Process '"${safePath}"' -WindowStyle Maximized -ErrorAction SilentlyContinue }`);
+      } else if (isMac) {
+        const macApps = { notepad: 'TextEdit', word: 'Microsoft Word', excel: 'Microsoft Excel', vscode: 'Visual Studio Code' };
+        execFile('open', ['-a', macApps[appKey] || 'TextEdit', filePath], () => {
+          execFile('open', [filePath], () => {});
+        });
+      }
     });
 
     let charIdx = 0;
@@ -388,10 +409,12 @@ ipcMain.handle('activity:start', (event, { activities = [], applications = [], t
 
       if (lastApp !== appKey) {
         lastApp = appKey;
-        if (appKey === 'word' || appKey === 'excel') {
-          runPsCommand(`if (-not $wshell.AppActivate('${cfg.title}')) { if (-not $wshell.AppActivate('WPS')) { $wshell.AppActivate('ONLYOFFICE') | Out-Null } }`);
-        } else {
-          runPsCommand(`$wshell.AppActivate('${cfg.title}') | Out-Null`);
+        if (isWin) {
+          if (appKey === 'word' || appKey === 'excel') {
+            runPsCommand(`if (-not $wshell.AppActivate('${cfg.title}')) { if (-not $wshell.AppActivate('WPS')) { $wshell.AppActivate('ONLYOFFICE') | Out-Null } }`);
+          } else {
+            runPsCommand(`$wshell.AppActivate('${cfg.title}') | Out-Null`);
+          }
         }
       }
 
@@ -400,7 +423,11 @@ ipcMain.handle('activity:start', (event, { activities = [], applications = [], t
         const backCount = randomInt(1, 2);
         charIdx = Math.max(0, charIdx - backCount);
         for (let b = 0; b < backCount; b++) {
-          runPsCommand(`[System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')`);
+          if (isWin) {
+            runPsCommand(`[System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')`);
+          } else if (isMac) {
+            runMacScript(`tell application "System Events" to key code 51`);
+          }
         }
       } else {
         const content = cfg.text;
@@ -408,8 +435,19 @@ ipcMain.handle('activity:start', (event, { activities = [], applications = [], t
         charIdx++;
         if (charIdx % content.length === 0) appIdx++;
 
-        const safeChar = ch === '\n' ? '{ENTER}' : ch === '\t' ? '{TAB}' : escapeSendKeys(ch).replace(/'/g, "''");
-        runPsCommand(`[System.Windows.Forms.SendKeys]::SendWait('${safeChar}')`);
+        if (isWin) {
+          const safeChar = ch === '\n' ? '{ENTER}' : ch === '\t' ? '{TAB}' : escapeSendKeys(ch).replace(/'/g, "''");
+          runPsCommand(`[System.Windows.Forms.SendKeys]::SendWait('${safeChar}')`);
+        } else if (isMac) {
+          if (ch === '\n') {
+            runMacScript(`tell application "System Events" to key code 36`);
+          } else if (ch === '\t') {
+            runMacScript(`tell application "System Events" to key code 48`);
+          } else {
+            const macChar = ch.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            runMacScript(`tell application "System Events" to keystroke "${macChar}"`);
+          }
+        }
       }
 
       const nextDelay = Math.random() < 0.1 ? randomInt(600, 1100) : randomInt(120, 320);
