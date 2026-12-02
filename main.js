@@ -4,7 +4,9 @@ const {
   BrowserWindow,
   ipcMain,
   powerSaveBlocker,
-  systemPreferences
+  systemPreferences,
+  powerMonitor,
+  shell
 } = require('electron');
 
 const path = require('path');
@@ -181,6 +183,14 @@ let psProcess = null;
 let activityTimers = [];
 let activeChildProcs = new Set();
 let activityRunning = false;
+let lastBotInputAt = 0;
+
+function isUserActive() {
+  // If input happened recently and wasn't from our bot, user is using the PC
+  const idleSec = powerMonitor.getSystemIdleTime();
+  const msSinceBot = Date.now() - lastBotInputAt;
+  return idleSec < 5 && msSinceBot > 1500;
+}
 
 function ensurePowerShell() {
   if (psProcess && !psProcess.killed) return psProcess;
@@ -333,7 +343,7 @@ function stopActivityEngine() {
   activityTimers.forEach(clearTimeout);
   activityTimers = [];
   activeChildProcs.forEach((child) => {
-    try { child.kill('SIGKILL'); } catch (_) {}
+    try { child.kill('SIGKILL'); } catch (_) { }
   });
   activeChildProcs.clear();
   if (psProcess && !psProcess.killed) {
@@ -410,11 +420,24 @@ ipcMain.handle('activity:start', (event, { activities = [], applications = [], t
       fs.writeFileSync(filePath, '', 'utf8');
       const safePath = filePath.replace(/'/g, "''");
       if (isWin) {
-        runPsCommand(`if (Get-Command '${cfg.exe}' -ErrorAction SilentlyContinue) { Start-Process '${cfg.exe}' -ArgumentList '"${safePath}"' -WindowStyle Maximized -ErrorAction SilentlyContinue } else { Start-Process '"${safePath}"' -WindowStyle Maximized -ErrorAction SilentlyContinue }`);
+        if (appKey === 'word' || appKey === 'excel') {
+          const webUrl = appKey === 'word' ? 'https://docs.new' : 'https://sheets.new';
+          // Priority 1: MS Word/Excel -> Priority 2: Google Docs/Sheets -> Priority 3: Compatible local app (WPS/ONLYOFFICE/default)
+          runPsCommand(`if (Get-Command '${cfg.exe}' -ErrorAction SilentlyContinue) { Start-Process '${cfg.exe}' -ArgumentList '"${safePath}"' -WindowStyle Maximized -ErrorAction SilentlyContinue } else { Start-Process '${webUrl}' -ErrorAction SilentlyContinue }`);
+        } else {
+          runPsCommand(`if (Get-Command '${cfg.exe}' -ErrorAction SilentlyContinue) { Start-Process '${cfg.exe}' -ArgumentList '"${safePath}"' -WindowStyle Maximized -ErrorAction SilentlyContinue } else { Start-Process '"${safePath}"' -WindowStyle Maximized -ErrorAction SilentlyContinue }`);
+        }
       } else if (isMac) {
         const macApps = { notepad: 'TextEdit', word: 'Microsoft Word', excel: 'Microsoft Excel', vscode: 'Visual Studio Code' };
-        execFile('open', ['-a', macApps[appKey] || 'TextEdit', filePath], () => {
-          execFile('open', [filePath], () => {});
+        const appName = macApps[appKey] || 'TextEdit';
+        execFile('open', ['-a', appName, filePath], (err) => {
+          if (err && (appKey === 'word' || appKey === 'excel')) {
+            // Priority 2: Google Docs / Google Sheets
+            shell.openExternal(appKey === 'word' ? 'https://docs.new' : 'https://sheets.new');
+          } else if (err) {
+            // Priority 3: Other compatible app
+            execFile('open', [filePath], () => { });
+          }
         });
       }
     });
@@ -424,6 +447,13 @@ ipcMain.handle('activity:start', (event, { activities = [], applications = [], t
     let lastApp = null;
     const scheduleType = () => {
       if (!activityRunning) return;
+      if (isUserActive()) {
+        // User is actively using mouse/keyboard — pause until idle for 5-6s
+        const timer = setTimeout(scheduleType, 1000);
+        activityTimers.push(timer);
+        return;
+      }
+      lastBotInputAt = Date.now();
       const appKey = applications[appIdx % applications.length];
       const cfg = APP_TEMPLATES[appKey];
       if (!cfg) return;
